@@ -3559,7 +3559,8 @@ H.valueOf = (st, acc, ym, ctx) => {
   // A month imported from the workbook is a complete snapshot: an account missing from it was closed or zero then.
   const imported = m => { const b = st.balances[m]; if (!b) return false; for (const k in b) if (b[k] && b[k].s === 'i') return true; return false; };
   if (imported(ym)) return null;
-  // otherwise carry the last value forward (up to 24 months), so slow-moving things don't need re-entering. An account
+  // otherwise carry the last value forward until it is replaced or the account is archived, so slow-moving things (a
+  // house, a car) don't need re-entering and never drop out of net worth by themselves; a banner asks for old ones. An account
   // valued by the Investments mode carries its latest valuation too: early in a new month (a weekend, a holiday) the
   // valuation date is still in the month before, and the new month shouldn't drop those accounts from net worth.
   const linkedAt = p => {
@@ -3569,8 +3570,10 @@ H.valueOf = (st, acc, ym, ctx) => {
     const have = acc.links.filter(l => src.acct[l] !== undefined);
     return have.length ? { v: have.reduce((t, l) => t + src.acct[l], 0), asOf: src.date } : null;
   };
-  for (let i = 1; i <= 24; i++) {
+  const lim = H.firstMonth(st, ctx);
+  for (let i = 1; i <= 1200; i++) {
     const p = H.addMonths(ym, -i);
+    if (!lim || p < lim) break;
     const pe = explicit(st, p, acc.id);
     if (pe) return { v: pe.v, src: 'carried', from: p };
     const lv = linkedAt(p);
@@ -4127,7 +4130,7 @@ SC.decide = ({ lh, rh, base, localEmpty, remoteEmpty, hasRemote }) => {
   if (!base) { if (localEmpty) return 'pull'; if (remoteEmpty) return 'push'; return 'conflict'; }
   const lc = lh !== base.local, rc = rh !== base.remote;
   if (lc && rc) return 'conflict';
-  if (lc) return 'push';
+  if (lc) return localEmpty && !remoteEmpty ? 'conflict' : 'push'; // an emptied device (browser cleared its storage) must ask first
   if (rc) return 'pull';
   return 'none';
 };
@@ -4262,13 +4265,24 @@ const Store = (() => {
     try { const r = indexedDB.open('exposure', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }
     catch (e) { rej(e); }
   }));
+  const P = 'exposure:';
+  const fromLs = k => { try { const v = localStorage.getItem(P + k); return v ? JSON.parse(v) : undefined; } catch (e) { return undefined; } };
+  const flag = (k, bad) => { if (k !== 'state') return; const o = window.MFP_SAVE = window.MFP_SAVE || { err: {} }; if (!!o.err[P] === bad) return; if (bad) o.err[P] = true; else delete o.err[P]; document.dispatchEvent(new CustomEvent('mfp:savestate')); };
   async function get(k) {
+    // a copy in localStorage with a time stamp was written because the database refused a save: it is the newer one
+    try { if (localStorage.getItem(P + k + ':at')) { const v = fromLs(k); if (v !== undefined) return v; } } catch (e) { /* storage blocked */ }
     try { const db = await open(); return await new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
-    catch (e) { try { const v = localStorage.getItem('exposure:' + k); return v ? JSON.parse(v) : undefined; } catch (e2) { return undefined; } }
+    catch (e) { return fromLs(k); }
   }
   async function set(k, v) {
-    try { const db = await open(); await new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }
-    catch (e) { try { localStorage.setItem('exposure:' + k, JSON.stringify(v)); } catch (e2) { /* storage unavailable */ } }
+    // page going away: a copy that is written at once, in case the database does not finish in time (read back by get)
+    if (arguments[2]) { try { localStorage.setItem(P + k, JSON.stringify(v)); localStorage.setItem(P + k + ':at', String(Date.now())); } catch (e) { /* too big or blocked: the database write below still runs */ } }
+    try {
+      const db = await open(); await new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('aborted')); });
+      try { if (localStorage.getItem(P + k + ':at')) { localStorage.removeItem(P + k + ':at'); localStorage.removeItem(P + k); } } catch (e) { /* storage blocked */ }
+      flag(k, false);
+    }
+    catch (e) { try { localStorage.setItem(P + k, JSON.stringify(v)); localStorage.setItem(P + k + ':at', String(Date.now())); flag(k, false); } catch (e2) { flag(k, true); } }
   }
   return { get, set };
 })();
@@ -4402,7 +4416,10 @@ const S = { tab: 'overview', sub: 'currency', valDate: C.lastBusinessDay(C.iso(n
   showAllNames: false, open: {}, ccyCols: 'platform', histRange: '1y', histMode: 'pct', histTable: {} };
 let saveTimer = null;
 // every save tells the sync (if it's on) that Investments changed
-const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => Promise.resolve(Store.set('state', state)).then(() => document.dispatchEvent(new CustomEvent('mfp:changed', { detail: 'investments' }))), 250); };
+const flushSave = urgent => { if (!saveTimer) return null; clearTimeout(saveTimer); saveTimer = null; return Promise.resolve(Store.set('state', state, urgent === true)).then(() => document.dispatchEvent(new CustomEvent('mfp:changed', { detail: 'investments' }))); };
+const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 250); };
+// a save that is still waiting goes out when the page is hidden or closed (phones rarely get another chance)
+window.addEventListener('pagehide', () => flushSave(true)); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(true); });
 function recompute() {
   market = buildMarket();
   R = C.compute(state, market, { date: S.valDate, types: S.types, platforms: S.platforms, taxGroups: S.taxGroups });
@@ -5712,6 +5729,8 @@ start();
     catch (e) { console.error(e); saveState = 'error'; }
     renderFoot();
   }
+  window.addEventListener('pagehide', () => { if (saveTimer) flushSave(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && saveTimer) flushSave(); });
   window.addEventListener('beforeunload', e => {
     if (saveTimer) flushSave();
     if (Store.mode === 'memory' && S && S.transactions.length) { e.preventDefault(); e.returnValue = ''; }
@@ -8013,20 +8032,34 @@ const Store = (() => {
     try { const r = indexedDB.open('tally-home', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }
     catch (e) { rej(e); }
   }));
+  const P = 'tally-home:';
+  const fromLs = k => { try { const v = localStorage.getItem(P + k); return v ? JSON.parse(v) : undefined; } catch (e) { return undefined; } };
+  const flag = (k, bad) => { if (k !== 'state') return; const o = window.MFP_SAVE = window.MFP_SAVE || { err: {} }; if (!!o.err[P] === bad) return; if (bad) o.err[P] = true; else delete o.err[P]; document.dispatchEvent(new CustomEvent('mfp:savestate')); };
   async function get(k) {
+    // a copy in localStorage with a time stamp was written because the database refused a save: it is the newer one
+    try { if (localStorage.getItem(P + k + ':at')) { const v = fromLs(k); if (v !== undefined) return v; } } catch (e) { /* storage blocked */ }
     try { const db = await open(); return await new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
-    catch (e) { try { const v = localStorage.getItem('tally-home:' + k); return v ? JSON.parse(v) : undefined; } catch (e2) { return undefined; } }
+    catch (e) { return fromLs(k); }
   }
   async function set(k, v) {
-    try { const db = await open(); await new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); }
-    catch (e) { try { localStorage.setItem('tally-home:' + k, JSON.stringify(v)); } catch (e2) { /* storage unavailable */ } }
+    // page going away: a copy that is written at once, in case the database does not finish in time (read back by get)
+    if (arguments[2]) { try { localStorage.setItem(P + k, JSON.stringify(v)); localStorage.setItem(P + k + ':at', String(Date.now())); } catch (e) { /* too big or blocked: the database write below still runs */ } }
+    try {
+      const db = await open(); await new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('aborted')); });
+      try { if (localStorage.getItem(P + k + ':at')) { localStorage.removeItem(P + k + ':at'); localStorage.removeItem(P + k); } } catch (e) { /* storage blocked */ }
+      flag(k, false);
+    }
+    catch (e) { try { localStorage.setItem(P + k, JSON.stringify(v)); localStorage.setItem(P + k + ':at', String(Date.now())); flag(k, false); } catch (e2) { flag(k, true); } }
   }
   return { get, set };
 })();
 let st = null, firstRun = false;
 let saveTimer = null;
 // every save tells the sync (if it's on) that Everything changed
-const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => Promise.resolve(Store.set('state', st)).then(() => document.dispatchEvent(new CustomEvent('mfp:changed', { detail: 'home' }))), 250); };
+const flushSave = urgent => { if (!saveTimer) return null; clearTimeout(saveTimer); saveTimer = null; return Promise.resolve(Store.set('state', st, urgent === true)).then(() => document.dispatchEvent(new CustomEvent('mfp:changed', { detail: 'home' }))); };
+const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 250); };
+// a save that is still waiting goes out when the page is hidden or closed (phones rarely get another chance)
+window.addEventListener('pagehide', () => flushSave(true)); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(true); });
 
 // ===================================================================== links to the other modes
 const E = () => window.ExposureApp;
@@ -8228,7 +8261,7 @@ function viewNetWorth() {
   const ch = HC.change(st, ui.month, CTX, fl);
   const yago = HC.month(st, HC.addMonths(ui.month, -12), CTX);
   const R = HC.ratios(st, ui.month, CTX, fl);
-  let h = '';
+  let h = staleNote();
   if (firstRun || !hasAnyData()) h += onboarding();
   if (!M.any) return h + `<div class="empty"><b>No balances for ${esc(mlong(ui.month))} yet</b><button class="btn primary" data-hgo="balances" style="margin-top:10px">Update balances</button></div>`;
   const fx = M.missingFx.length ? `<div class="h-note">No ${esc(M.missingFx.join(', '))} exchange rate for this month, so those accounts are left out. <button class="linkbtn" data-hgo="balances">Add it</button></div>` : '';
@@ -8365,8 +8398,9 @@ function currencyPanel(M, cur) {
 function staleNote() {
   const list = HC.stale(st, todayYm(), CTX, 12);
   if (!list.length) return '';
-  return `<div class="h-callout"><b>${list.length} account${list.length === 1 ? ' has' : 's have'} had no balance for a year:</b> ${esc(list.slice(0, 8).map(a => a.name).join(', '))}${list.length > 8 ? ', …' : ''}.
-    <br><button class="btn" data-harchstale="1">Archive ${list.length === 1 ? 'it' : 'them'}</button> <span class="small">Their history stays in your net worth; they just stop showing up for new months.</span></div>`;
+  return `<div class="h-callout"><b>${list.length} account${list.length === 1 ? ' has' : 's have'} not been updated for a year:</b> ${esc(list.slice(0, 8).map(a => a.name).join(', '))}${list.length > 8 ? ', …' : ''}.
+    <span class="small">${list.length === 1 ? 'Its last balance is' : 'Their last balances are'} still counted in your net worth. Type a current balance, or archive ${list.length === 1 ? 'it if it is' : 'the ones that are'} closed (the history stays).</span>
+    <br><button class="btn" data-hgo="balances">Update balances</button> <button class="btn" data-harchstale="1">Archive ${list.length === 1 ? 'it' : 'them'}</button></div>`;
 }
 
 // ---------------------------------------------------------------- history: every account, month by month
@@ -9185,6 +9219,7 @@ function foot() {
   if (t && t.saveState === 'busy') { cls = 'busy'; txt = 'Saving…'; }
   if (t && t.saveState === 'error') { cls = 'warn'; txt = "Couldn't save. Download a backup."; }
   if (t && t.storeMode === 'memory') { cls = 'warn'; txt = 'Not saved: this browser blocks storage'; }
+  if (window.MFP_SAVE && Object.keys(window.MFP_SAVE.err).length) { cls = 'warn'; txt = "Couldn't save. Download a backup."; }
   const lb = lastBackup();
   const need = !lb || Date.now() - lb > 30 * 864e5;
   el.innerHTML = `<div class="status ${cls}">${txt}</div>${window.MfpSync ? window.MfpSync.footHtml() : ''}<div>${lb ? `Last backup ${relTime(lb)}` : 'No backup yet'}${need ? '. ' : ' · '}<button class="linkbtn" data-shell="backup">Back up${need ? ' now' : ''}</button> · <button class="linkbtn" data-shell="restore">Restore</button></div>`;
@@ -9482,6 +9517,10 @@ function bind() {
   // keep the footer current
   setInterval(foot, 4000);
 }
+let saveWarned = false;
+document.addEventListener('mfp:savestate', () => { foot(); const bad = window.MFP_SAVE && Object.keys(window.MFP_SAVE.err).length; if (bad && !saveWarned) { saveWarned = true; toast("This browser refused to save your last change. Download a backup now so nothing is lost.", { timeout: 15000 }); } if (!bad) saveWarned = false; });
+// ask the browser to keep this site's data instead of clearing it when the device runs low on space
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persisted().then(p => (p ? null : navigator.storage.persist())).catch(() => {}); } catch (e) { /* not supported */ }
 window.Shell = { setMode, get mode() { return mode; }, toast, foot, backup, restorePick, restoreFile, classify, restorePoint, restorePoints: () => RP.list() };
 scheduleDaily();
 bind();
@@ -9756,7 +9795,8 @@ async function askConflict(p, localSt, r, firstTime) {
   const modal = window.__tally && window.__tally.modal;
   if (!modal) return null;
   const other = (r.by && r.by.name) || 'your other device';
-  const body = `<p>${firstTime ? 'This device and the copy in your Google Drive both have' : 'Since the last sync, both devices changed'} <b>${esc(SC.LABEL[p])}</b>. Which copy should every device keep? The other one is replaced.</p>
+  const emptied = SC.isEmpty(p, localSt) && !SC.isEmpty(p, r.data);
+  const body = `<p>${emptied ? `This device has no <b>${esc(SC.LABEL[p])}</b> data, but the copy in your Google Drive does. If you did not erase it yourself, the browser may have cleared this device's storage: choose <b>Use ${esc(other)}'s</b> to bring it back. Keeping this device's copy empties every device.</p><p hidden>` : ''}${firstTime ? 'This device and the copy in your Google Drive both have' : 'Since the last sync, both devices changed'} <b>${esc(SC.LABEL[p])}</b>. Which copy should every device keep? The other one is replaced.</p>
     <ul class="sync-cmp">
       <li><b>This device</b> (${esc(meta.deviceName)})${meta.changed[p] ? `, changed ${esc(when(meta.changed[p]))}` : ''}: ${esc(SC.summary(p, localSt))}</li>
       <li><b>${esc(other)}</b>, synced ${esc(when(r.at))}: ${esc(SC.summary(p, r.data))}</li>
