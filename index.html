@@ -1845,7 +1845,7 @@ C.titleCase = s => String(s || '').toLowerCase().replace(/\b([a-z])/g, m => m.to
 const FUND_LIKE = /\b(ETF|index fund|mutual fund|unit trust)\b|\bSPDR\b|\biShares\b/i;
 // ETF / fund by its name (REITs called "... Investment Trust" are companies, not funds)
 C.looksLikeFund = name => { const n = String(name || ''); return FUND_LIKE.test(n) || (/\bfund\b/i.test(n) && !/\bREIT\b|real estate investment/i.test(n)); };
-const NON_EQUITY = /\b(cash|usd\/cad|cad\/usd|forward|futures?|swap|options? written|liabilit|payable|receivable|other assets|money market|collateral|margin)\b/i;
+const NON_EQUITY = /\b(cash|usd[\/ -]cad|cad[\/ -]usd|forwards?|fwds?|(fx|currency) (contracts?|forwards?|hedges?)|futures?|swaps?|options? written|liabilit\w*|payable|receivable|other assets|money market|collateral|margin)\b/i;
 
 // ===================================================================== look-through profiles
 // profile = { sectors:{}, countries:{}, ccys:{}, assets:{}, leaves:[{key,name,sym,w,path}], residual, warn:[] }
@@ -1931,7 +1931,7 @@ C.makeProfiler = (state, market) => {
         p.residual += cp.residual * w;
         continue;
       }
-      if (!h.sym && NON_EQUITY.test(h.name)) continue; // cash, FX forwards: falls into residual
+      if (NON_EQUITY.test(h.name)) continue; // cash, FX forwards (TMX may give them a symbol): falls into residual
       if (FUND_LIKE.test(h.name)) { // a fund we have no look-through for: keep it out of single names
         used += w; p.residual += w;
         p.warn.push(`${sec.symbol} holds ${h.name} (${(w * 100).toFixed(0)}%), which has no look-through data`);
@@ -2500,6 +2500,9 @@ C.snapshot = (R, kind) => {
   }
   for (const k in acct) acct[k] = Math.round(acct[k]);
   for (const k in cash) cash[k] = Math.round(cash[k]);
+  // per-account currency mix (CAD amounts, options at market value) so past months can be split by currency
+  const ccyAcct = {};
+  for (const [id, by] of Object.entries(R.ccyByAccount || {})) { const o = {}; for (const [k, v] of Object.entries(by)) { const n = Math.round(v.gross + (v.hedge || 0)); if (n) o[k] = n; } if (Object.keys(o).length) ccyAcct[id] = o; }
   const t = rows => Object.fromEntries(rows.filter(r => Math.abs(r.gross) > 0.5 || Math.abs(r.hedge) > 0.5).map(r => [r.bucket, [Math.round(r.gross), Math.round(r.hedge)]]));
   return {
     date: R.date, kind: kind || 'auto', savedAt: Date.now(), fx: R.fx ? R.fx.value : null, nav: Math.round(R.nav),
@@ -2507,7 +2510,7 @@ C.snapshot = (R, kind) => {
     tax: t(R.taxGroup), platform: t(R.platform), accountType: t(R.accountType),
     sp: { g: Math.round(R.sp500.grossCAD), h: Math.round(R.sp500.hedgeCAD), gs: R.sp500.grossShares, hs: R.sp500.hedgeShares, spy: R.sp500.spyPrice },
     names: R.names.slice(0, 15).map(n => [n.key, n.name, Math.round(n.gross), Math.round(n.hedge)]),
-    unvalued: R.unvalued, estimated: R.estimated, acct, cash
+    unvalued: R.unvalued, estimated: R.estimated, acct, cash, ccyAcct
   };
 };
 
@@ -8314,17 +8317,28 @@ function historyTable(months, fl) {
 // Investments mode has the month (a US fund listed in Canada counts as USD; options at market value, so a short box
 // spread is negative USD); liabilities count in their account's currency. Net per currency adds up to net worth.
 const FUND_OTHER = 'Other currencies (inside funds)';
-function currencyMix(M) {
-  const A = {}, L = {}; let lookThrough = false;
+// Currency proportions of linked investment accounts for a month: the live valuation when it is that month, else that
+// month's Investments snapshot (or the month a carried value came from), else today's holdings as an estimate.
+function ccySplit(links, ym, fromYm) {
   const R = CTX.R, liveYm = CTX.live && CTX.live.ym;
+  const sum = get => { const parts = {}; let tot = 0; for (const l of links) for (const [k, n] of Object.entries(get(l) || {})) { if (typeof n !== 'number' || !isFinite(n)) continue; parts[k] = (parts[k] || 0) + n; tot += n; } return Object.keys(parts).length && Math.abs(tot) > 0.5 ? { parts, tot } : null; };
+  const liveGet = l => { const o = {}; for (const [k, v] of Object.entries(((R && R.ccyByAccount) || {})[l] || {})) o[k] = v.gross + (v.hedge || 0); return o; };
+  const snapGet = m => { let best = null; for (const s of CTX.snaps || []) if (s.ccyAcct && HC.ym(s.date) === m && (!best || s.date > best.date)) best = s; return best ? sum(l => best.ccyAcct[l]) : null; };
+  if (R && ym === liveYm) { const s = sum(liveGet); if (s) return s; }
+  const s1 = snapGet(ym) || (fromYm ? (R && fromYm === liveYm ? sum(liveGet) : null) || snapGet(fromYm) : null);
+  if (s1) return s1;
+  const s2 = R ? sum(liveGet) : null;
+  return s2 ? Object.assign(s2, { est: true }) : null;
+}
+function currencyMix(M) {
+  const A = {}, L = {}; let lookThrough = false, est = false;
   const add = (o, k, v) => { o[k] = (o[k] || 0) + v; };
   for (const r of M.rows) {
     if (r.liab) { add(L, r.ccy || 'CAD', r.cad); continue; }
-    if (r.acc.links && r.acc.links.length && r.src === 'live' && R && M.ym === liveYm) {
-      let tot = 0; const parts = {};
-      for (const l of r.acc.links) for (const [k, v] of Object.entries((R.ccyByAccount || {})[l] || {})) { const n = v.gross + (v.hedge || 0); parts[k] = (parts[k] || 0) + n; tot += n; }
-      if (Object.keys(parts).length && Math.abs(tot) > 0.5) {
-        lookThrough = true; const f = r.cad / tot;
+    if (r.acc.links && r.acc.links.length) {
+      const sp = ccySplit(r.acc.links, M.ym, r.from);
+      if (sp) {
+        const parts = sp.parts; lookThrough = true; if (sp.est) est = true; const f = r.cad / sp.tot;
         for (const [k, v] of Object.entries(parts)) add(A, k === 'USD' || k === 'CAD' ? k : FUND_OTHER, v * f);
         continue;
       }
@@ -8335,7 +8349,7 @@ function currencyMix(M) {
   const rank = k => (k === 'CAD' ? 0 : k === 'USD' ? 1 : k === FUND_OTHER ? 3 : 2);
   const rows = keys.map(k => ({ k, a: A[k] || 0, l: L[k] || 0, n: (A[k] || 0) - (L[k] || 0) })).sort((x, y) => rank(x.k) - rank(y.k) || y.n - x.n);
   const ta = rows.reduce((t, r) => t + r.a, 0), tl = rows.reduce((t, r) => t + r.l, 0);
-  return { rows, ta, tl, tn: ta - tl, lookThrough };
+  return { rows, ta, tl, tn: ta - tl, lookThrough, est };
 }
 function currencyPanel(M, cur) {
   if (!cur.rows.length) return '';
@@ -8345,7 +8359,7 @@ function currencyPanel(M, cur) {
   return `<div class="h-panel" style="margin-top:24px"><header><h2>Currency exposure</h2><span class="spacer"></span><span class="h-faint small">assets, debts and the net in each currency${cur.lookThrough ? ' · investments looked through' : ''}</span></header>
     <div class="h-wrap"><table class="h-table h-ccy"><thead><tr><th>Currency</th><th class="n">Assets</th><th class="n">Liabilities</th><th class="n">Net</th><th class="n" title="Net in this currency as a share of net worth">% of net worth</th><th class="n" title="Assets in this currency as a share of all assets">% of assets</th></tr></thead>
     <tbody>${body}<tr class="total"><td>Total</td><td class="n">${money(cur.ta)}</td><td class="n">${cur.tl > 0.5 ? money(-cur.tl) : '–'}</td><td class="n">${money(cur.tn)}</td><td class="n">${nw > 0.5 ? '100%' : '–'}</td><td class="n h-faint">100%</td></tr></tbody></table></div>
-    <p class="h-note">Net = assets minus debts in that currency; the nets add up to your net worth. Debts count in their account's currency (a CAD mortgage lowers your CAD exposure, a USD loan your USD exposure).${cur.lookThrough ? " Investment accounts are split by what their funds hold; options count at market value, so a short box spread shows as negative USD." : ''}</p></div>`;
+    <p class="h-note">Net = assets minus debts in that currency; the nets add up to your net worth. Debts count in their account's currency (a CAD mortgage lowers your CAD exposure, a USD loan your USD exposure).${cur.lookThrough ? " Investment accounts are split by what their funds hold; options count at market value, so a short box spread shows as negative USD." : ''}${cur.est ? ' Months without a saved Investments snapshot use today\'s mix of holdings as an estimate.' : ''}</p></div>`;
 }
 
 function staleNote() {

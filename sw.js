@@ -1,6 +1,6 @@
 /* Offline support: the app's own files come from the network when there is one (so updates show up), else from this cache.
-   Market data, Bank of Canada and Google requests are never cached here. Build 20261231000000. */
-const CACHE = 'mfp-20261231000000';
+   Market data, Bank of Canada and Google requests are never cached here. Build 20261231010000. */
+const CACHE = 'mfp-20261231010000';
 const FILES = ['./', './index.html', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
