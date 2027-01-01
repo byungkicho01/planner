@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Master Financial Planner, hosted build 20270101035917 -->
+<!-- Master Financial Planner, hosted build 20270101040915 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -1305,7 +1305,7 @@ td.n > .ux-err { text-align: right; }
   .h-monthnav select { flex: 1 1 auto; min-width: 0; width: 100%; font-size: 15px; padding-left: 8px; }
   .h-monthnav .iconbtn { width: 40px; flex: none; }
   .h-monthnav ~ .h-seg button { padding-left: 9px; padding-right: 9px; }                   /* room for "September 2026" */
-  .h-monthnav select { padding-right: 22px; background-position: right 6px center; }
+  .h-monthnav select { padding-right: 0; }                                                  /* the picker's own arrow already takes its space */
   #allFilters .h-seg { flex: none; }
   #allFilters .h-seg button { padding-left: 10px; padding-right: 10px; }
   #filters select { flex: 1 1 0; min-width: 0; }
@@ -1532,7 +1532,7 @@ button.g-card:active { background: var(--surface-2); }
 .g-empty.g-move { border-style: solid; background: var(--surface); }
 @media (max-width: 380px) { .rank { table-layout: auto; } .rank td.amt { width: auto; } .rank td.share { display: table-cell; } .rank tfoot td:last-child { display: table-cell; } }
 @media (max-width: 370px) { .h-monthnav select { font-size: 14px; padding-left: 6px; } .h-monthnav .iconbtn { width: 36px; } .h-monthnav ~ .h-seg button { padding-left: 7px; padding-right: 7px; } }
-@media (max-width: 350px) { .inv .topbar { flex-wrap: wrap; } .inv .topbar .ctl { flex: 1 1 100%; } .lbl-l2 { display: none; } .lbl-s2 { display: inline; } .g-card.hero .g-v { font-size: 32px; } .g-two .g-v { font-size: 18px; } }
+@media (max-width: 350px) { #modAll .topbar .filters:not(:empty):not(.hidden) { flex-wrap: wrap; } .h-monthnav { flex: 1 1 100%; } .inv .topbar { flex-wrap: wrap; } .inv .topbar .ctl { flex: 1 1 100%; } .lbl-l2 { display: none; } .lbl-s2 { display: inline; } .g-card.hero .g-v { font-size: 32px; } .g-two .g-v { font-size: 18px; } }
 </style>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#182033">
@@ -1647,7 +1647,7 @@ window.MFP_XLSX = (function () { let p = null; return function () { if (window.X
     s.onload = function () { if (window.XLSX) res(window.XLSX); else { p = null; rej(new Error('The spreadsheet reader failed to load.')); } };
     s.onerror = function () { p = null; rej(new Error('The spreadsheet reader could not be loaded. Check your connection and try again.')); };
     document.head.appendChild(s); })); }; })();
-window.MFP_BUILD = '20270101035917';
+window.MFP_BUILD = '20270101040915';
 /* A phone opens on At a glance. The address is set before the router reads it; a reload, the Back button and a sync setup link keep theirs. */
 try { (function () { var n = performance.getEntriesByType('navigation')[0];
   if (window.matchMedia('(max-width: 760px)').matches && (!n || n.type === 'navigate') && !/^#sync=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search + '#home'); })(); } catch (e) { /* older browser: opens where it was */ }
