@@ -1220,6 +1220,7 @@ table.h-hist tr.h-hist-side td, table.h-hist tr.h-hist-side td:first-child { bac
       <button data-tab="overview">Overview</button>
       <button data-tab="exposures">Exposures</button>
       <button data-tab="holdings">Holdings</button>
+      <button data-tab="gains">Cost &amp; gains</button>
       <button data-tab="options">Options</button>
       <button data-tab="hedge">Hedge</button>
       <button data-tab="history">History</button>
@@ -2607,6 +2608,199 @@ C.boxHedge = (inp, ctx = {}) => {
 };
 
 C.REF = REF;
+// ===================================================================== broker holdings reports
+// Import a broker's holdings report (CSV), keep each report as a dated record, and work out cost base, gains and the
+// activity between two reports. Cost base comes from the broker's own book value in CAD (average cost), so the first
+// report is the opening balance. No account numbers are kept.
+C.csvRows = text => {
+  const rows = []; let row = [], cell = '', q = false;
+  const s = String(text || '').replace(/^\uFEFF/, '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) { if (ch === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; continue; }
+    if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && s[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+};
+C.HOLDINGS_FORMATS = [{ id: 'ws', platform: 'Wealthsimple', need: ['account name', 'account type', 'symbol', 'security type', 'quantity', 'book value (cad)', 'market value', 'market value currency'] }];
+C.parseHoldingsReport = text => {
+  const rows = C.csvRows(text);
+  const norm = x => String(x || '').trim().toLowerCase();
+  let hi = -1, fmt = null;
+  for (let i = 0; i < Math.min(rows.length, 15) && hi < 0; i++) {
+    const h = rows[i].map(norm);
+    fmt = C.HOLDINGS_FORMATS.find(f => f.need.every(n => h.includes(n)));
+    if (fmt) hi = i;
+  }
+  if (hi < 0) return { ok: false, error: 'This is not a holdings report the app knows. Supported so far: the Wealthsimple holdings report (CSV).' };
+  const h = rows[hi].map(norm), col = n => h.indexOf(n);
+  const ix = { name: col('account name'), type: col('account type'), sym: col('symbol'), ex: col('exchange'), mic: col('mic'), sname: col('name'), stype: col('security type'),
+    qty: col('quantity'), dir: col('position direction'), px: col('market price'), pxc: col('market price currency'), bc: col('book value (cad)'),
+    bm: col('book value (market)'), bmc: col('book value currency (market)'), mv: col('market value'), mvc: col('market value currency') };
+  const n = v => { const t = String(v === undefined ? '' : v).replace(/[$,\s]/g, ''); if (t === '') return null; const x = Number(t); return isFinite(x) ? x : null; };
+  const g = (r, i) => (i >= 0 && r[i] !== undefined ? String(r[i]).trim() : '');
+  const out = [], skipped = []; let asOf = null;
+  for (let i = hi + 1; i < rows.length; i++) {
+    const r = rows[i];
+    const m = /as of\s+(\d{4}-\d{2}-\d{2})/i.exec(r.join(' '));
+    if (m) { asOf = m[1]; continue; }
+    if (!g(r, ix.sym) || !g(r, ix.name)) continue;
+    const qty = n(r[ix.qty]), mv = n(r[ix.mv]);
+    if (qty === null || mv === null) { skipped.push(`row ${i + 1} (${g(r, ix.sym)}): no quantity or market value`); continue; }
+    out.push({ acctName: g(r, ix.name), acctType: g(r, ix.type), symbol: g(r, ix.sym), exchange: g(r, ix.ex), mic: g(r, ix.mic), name: g(r, ix.sname), secType: g(r, ix.stype).toUpperCase(),
+      qty, price: n(r[ix.px]), priceCcy: g(r, ix.pxc).toUpperCase(), bookCad: n(r[ix.bc]), bookMkt: n(r[ix.bm]), bookMktCcy: g(r, ix.bmc).toUpperCase(), mv, mvCcy: g(r, ix.mvc).toUpperCase() });
+  }
+  if (!out.length) return { ok: false, error: 'The file has the right columns but no holdings in it.' };
+  const accounts = [];
+  for (const r of out) { const key = r.acctName + '|' + r.acctType; let a = accounts.find(x => x.key === key); if (!a) accounts.push(a = { key, name: r.acctName, type: r.acctType, n: 0 }); a.n++; }
+  return { ok: true, format: fmt.id, platform: fmt.platform, asOf, rows: out, accounts, skipped };
+};
+// The app's id for a report row, and a definition for securities the app doesn't know yet.
+C.holdingSecId = (row, state) => {
+  const sym0 = String(row.symbol || '').toUpperCase().trim();
+  if (row.secType === 'CURRENCY') return sym0 === 'CAD' || sym0 === 'USD' ? { id: 'CASH:' + sym0 } : { id: null, why: `cash in ${sym0} is not supported` };
+  if (row.secType === 'OPTION') { const o = C.parseOcc(sym0.replace(/\s+/g, '')); return o ? { id: 'OPT:' + C.occId(o) } : { id: null, why: `option symbol ${sym0} not understood` }; }
+  const ex = String(row.exchange || '').toUpperCase(), mic = String(row.mic || '').toUpperCase();
+  const sym = sym0.replace(/\.TO$|:CA$|\.NE$|\.V$|\.CN$/, '').replace(/\s+/g, '');
+  if (!sym) return { id: null, why: 'no symbol' };
+  const cboeCa = /CBOE CANADA|NEO|AEQUITAS/.test(ex) || mic === 'NEOE';
+  const ca = cboeCa || /TSX|TORONTO|CSE|CANADIAN/.test(ex) || ['XTSE', 'XTSX', 'XCNQ'].includes(mic) || (!ex && !mic && row.priceCcy === 'CAD');
+  let id, tmx;
+  if (cboeCa && C.getSec('CBOE:' + sym, state)) id = 'CBOE:' + sym;
+  else if (ca) { id = 'TSX:' + sym; tmx = cboeCa ? sym + ':AQL' : sym; }
+  else { id = 'US:' + sym; tmx = sym + ':US'; }
+  if (C.getSec(id, state)) return { id };
+  const kind = row.secType === 'EXCHANGE_TRADED_FUND' ? 'etf' : /FUND|TRUST/.test(row.secType) ? 'fund' : 'stock';
+  return { id, custom: { id, symbol: sym, name: String(row.name || sym).slice(0, 120), kind, ccy: ca ? 'CAD' : 'USD', assetClass: 'equity', sector: null, country: ca ? 'Canada' : 'United States',
+    price: { src: 'tmx', sym: tmx }, look: kind === 'etf' && ca ? { src: 'tmx', sym } : { src: 'none' } } };
+};
+// Which app account each account in the file goes to: remembered choice, else the only account of that platform and type, else a new one.
+C.holdingsTargets = (state, report, platform) => {
+  const remembered = (state.settings && state.settings.importMap) || {}, out = {};
+  for (const a of report.accounts) {
+    const r = remembered[platform + '|' + a.key];
+    if (r && state.accounts.some(x => x.id === r)) { out[a.key] = r; continue; }
+    const same = state.accounts.filter(x => x.platform === platform && x.type === a.type);
+    out[a.key] = same.length === 1 ? same[0].id : 'new';
+  }
+  return out;
+};
+C.holdingsAcctType = t => (REF.ACCOUNT_TYPES.includes(t) ? t : REF.ACCOUNT_TYPES.find(x => x.toLowerCase() === String(t || '').toLowerCase()) || 'Non-registered');
+// Apply a report: the file is the whole account, so holdings not in it are removed. Returns a new state (the old one is untouched, for Undo).
+C.applyHoldingsImport = (state, report, targets, opts = {}) => {
+  const st = JSON.parse(JSON.stringify(state));
+  const platform = opts.platform || report.platform, date = opts.asOf || report.asOf || C.iso(new Date());
+  st.customSecs = st.customSecs || {}; st.settings = st.settings || {}; st.settings.importMap = st.settings.importMap || {};
+  const sum = { accounts: 0, newAccounts: 0, added: 0, updated: 0, removed: [], newSecs: [], skipped: (report.skipped || []).slice(), date, platform };
+  const accId = {}; let seq = 0;
+  for (const a of report.accounts) {
+    let t = targets[a.key];
+    if (!t || t === 'skip') continue;
+    if (t === 'new' || !st.accounts.some(x => x.id === t)) { t = 'a' + Date.now().toString(36) + (seq++).toString(36); st.accounts.push({ id: t, platform, type: C.holdingsAcctType(a.type) }); sum.newAccounts++; }
+    accId[a.key] = t; st.settings.importMap[platform + '|' + a.key] = t; sum.accounts++;
+  }
+  const seen = {}, snap = [];
+  for (const r of report.rows) {
+    const a = accId[r.acctName + '|' + r.acctType];
+    if (!a) continue;
+    const m = C.holdingSecId(r, st);
+    if (!m.id) { sum.skipped.push(`${r.symbol}: ${m.why}`); continue; }
+    if (m.custom) { st.customSecs[m.id] = m.custom; sum.newSecs.push(m.custom.symbol); }
+    const sec = C.getSec(m.id, st), acc = st.accounts.find(x => x.id === a);
+    let p = st.positions.find(x => x.accountId === a && x.secId === m.id);
+    if (p && seen[p.id]) { // the same security twice in one account in the file: add them up
+      const sn = snap.find(x => x.a === a && x.s === m.id);
+      if (sec.kind === 'option') p.qty = (C.num(p.qty) || 0) + r.qty; else if (C.unitPriced(sec)) p.units = (C.num(p.units) || 0) + r.qty;
+      p.mv = (C.num(p.mv) || 0) + r.mv;
+      if (p.book !== null && p.book !== undefined && r.bookMkt !== null) p.book += r.bookMkt;
+      if (p.bookCad !== null && p.bookCad !== undefined && r.bookCad !== null) p.bookCad += r.bookCad;
+      if (sn) { sn.q += r.qty; sn.mv += r.mv; if (r.bookCad !== null) sn.bc = (sn.bc || 0) + r.bookCad; }
+      continue;
+    }
+    if (p) sum.updated++; else { p = { id: 'p' + Date.now().toString(36) + (seq++).toString(36), accountId: a, secId: m.id, mv: null, asOf: null, book: null, qty: null, iv: null }; st.positions.push(p); sum.added++; }
+    seen[p.id] = true;
+    const sameCcy = !r.mvCcy || r.mvCcy === sec.ccy;
+    if (sec.kind === 'option') { p.qty = r.qty; p.mv = sameCcy ? r.mv : null; p.iv = null; delete p.units; }
+    else if (sec.kind === 'cash') { p.mv = r.mv; delete p.units; }
+    else { if (C.unitPriced(sec)) p.units = r.qty; else delete p.units; p.mv = sameCcy ? r.mv : null; }
+    p.asOf = date;
+    if (C.isTaxable(acc) && sec.kind !== 'cash') {
+      p.book = sec.kind !== 'option' && r.bookMkt !== null && (!r.bookMktCcy || r.bookMktCcy === sec.ccy) ? r.bookMkt : (sec.kind === 'option' ? null : p.book);
+      p.bookCad = r.bookCad;
+    }
+    snap.push({ a, s: m.id, q: r.qty, bc: r.bookCad, p: r.price, c: r.priceCcy || sec.ccy, mv: r.mv });
+  }
+  const touched = new Set(Object.values(accId));
+  st.positions = st.positions.filter(p => {
+    if (!touched.has(p.accountId) || seen[p.id]) return true;
+    const sec = C.getSec(p.secId, st); sum.removed.push((sec && sec.symbol) || p.secId); return false;
+  });
+  st.imports = (st.imports || []).filter(x => !(x.platform === platform && x.date === date));
+  st.imports.push({ date, platform, at: Date.now(), accounts: [...touched], rows: snap });
+  st.imports.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+  return { state: st, summary: sum };
+};
+// What changed between consecutive reports of the same platform. A buy's cost is exact (the change in book value); a
+// sale's cost base is exact too, but its proceeds are estimated from the two reports' prices until you type the real figure.
+C.deduceActivity = (state, fxOn) => {
+  const imps = (state.imports || []).slice().sort((x, y) => (x.date < y.date ? -1 : 1)), adj = state.importAdj || {}, out = [];
+  const fx = (c, d) => (c === 'USD' ? (fxOn && fxOn(d)) || null : 1);
+  const byPlat = {};
+  for (const i of imps) (byPlat[i.platform] = byPlat[i.platform] || []).push(i);
+  for (const list of Object.values(byPlat)) for (let k = 1; k < list.length; k++) {
+    const A = list[k - 1], B = list[k];
+    const both = new Set((A.accounts || []).filter(x => (B.accounts || []).includes(x)));
+    const idx = rows => { const o = {}; for (const r of rows) if (both.has(r.a) && !r.s.startsWith('CASH:')) o[r.a + '|' + r.s] = r; return o; };
+    const a0 = idx(A.rows), b0 = idx(B.rows);
+    for (const key of new Set([...Object.keys(a0), ...Object.keys(b0)])) {
+      const r0 = a0[key], r1 = b0[key], q0 = r0 ? r0.q : 0, q1 = r1 ? r1.q : 0, bc0 = r0 && r0.bc !== null ? r0.bc : 0, bc1 = r1 && r1.bc !== null ? r1.bc : 0;
+      const [a, s] = [key.slice(0, key.indexOf('|')), key.slice(key.indexOf('|') + 1)];
+      const acc = (state.accounts || []).find(x => x.id === a), sec = C.getSec(s, state);
+      const mult = s.startsWith('OPT:') ? 100 : 1, ccy = (r1 || r0).c || (sec && sec.ccy) || 'CAD';
+      const base = { id: `${A.date}|${B.date}|${key}`, from: A.date, to: B.date, a, s, symbol: (sec && sec.symbol) || s, taxable: C.isTaxable(acc), ccy };
+      const dq = q1 - q0;
+      if (Math.abs(dq) < 1e-9) { if (Math.abs(bc1 - bc0) > 0.005) out.push(Object.assign(base, { kind: 'adjust', qty: 0, costCad: bc1 - bc0 })); continue; }
+      const close = (qClosed, acb, q0s) => { // qClosed > 0 = sold from a long; < 0 = bought back a short
+        const p = r0 && r1 && r0.p !== null && r1.p !== null ? (r0.p + r1.p) / 2 : r0 && r0.p !== null ? r0.p : r1 ? r1.p : null;
+        const f0 = fx(ccy, A.date), f1 = fx(ccy, B.date), f = f0 && f1 ? (f0 + f1) / 2 : f0 || f1;
+        const est = p !== null && f ? qClosed * p * mult * f : null;
+        const typed = adj[base.id] !== undefined && adj[base.id] !== null ? Number(adj[base.id]) : null;
+        const cash = typed !== null && isFinite(typed) ? typed : est;
+        return Object.assign({}, base, { kind: q0s > 0 ? 'sell' : 'cover', qty: Math.abs(qClosed), acbCad: acb, proceedsCad: cash, estimated: !(typed !== null && isFinite(typed)), gainCad: cash !== null ? cash - acb : null });
+      };
+      const open = (qOpened, cost) => Object.assign({}, base, { kind: qOpened > 0 ? 'buy' : 'short', qty: Math.abs(qOpened), costCad: cost });
+      if (q0 !== 0 && q1 !== 0 && Math.sign(q0) !== Math.sign(q1)) { out.push(close(q0, bc0, q0)); out.push(open(q1, bc1)); }
+      else if (Math.abs(q1) > Math.abs(q0)) out.push(open(dq, bc1 - bc0));
+      else out.push(close(-dq, bc0 - bc1, q0));
+    }
+  }
+  // a loss may be denied (superficial loss) when the same security is bought within 30 days either side, in any account
+  for (const e of out) if ((e.kind === 'sell') && e.taxable && e.gainCad !== null && e.gainCad < 0) {
+    e.checkSuperficial = out.some(o => o !== e && o.s === e.s && o.kind === 'buy' && o.to >= e.from && o.from <= e.to);
+  }
+  return out.sort((x, y) => (x.to === y.to ? x.symbol.localeCompare(y.symbol) : x.to < y.to ? 1 : -1));
+};
+// Cost of foreign property in taxable accounts (US-listed securities and US cash; options left out), per report in a year.
+C.foreignCost = (state, year) => {
+  let max = null, latest = null;
+  for (const i of state.imports || []) {
+    if (String(i.date).slice(0, 4) !== String(year)) continue;
+    let t = 0;
+    for (const r of i.rows) {
+      const acc = (state.accounts || []).find(x => x.id === r.a);
+      if (!C.isTaxable(acc) || r.bc === null || r.bc <= 0) continue;
+      if (r.s.startsWith('US:') || r.s === 'CASH:USD') t += r.bc;
+    }
+    latest = { date: i.date, cost: t };
+    if (!max || t > max.cost) max = { date: i.date, cost: t };
+  }
+  return { max, latest, limit: 100000 };
+};
+
 if (typeof module !== 'undefined' && module.exports) module.exports = C; else root.InvCore = C;
 })(this);
 
@@ -4507,7 +4701,7 @@ function render() {
   renderStatus(status.busy ? 'Fetching data…' : '');
   renderFilters();
   const main = $('#invMain');
-  const fn = { overview: viewOverview, exposures: viewExposures, holdings: viewHoldings, options: viewOptions, hedge: viewHedge, history: viewHistory, funds: viewFunds, settings: viewSettings }[S.tab];
+  const fn = { overview: viewOverview, exposures: viewExposures, holdings: viewHoldings, gains: viewGains, options: viewOptions, hedge: viewHedge, history: viewHistory, funds: viewFunds, settings: viewSettings }[S.tab];
   const active = document.activeElement && document.activeElement.id;
   main.innerHTML = fn();
   if (active && document.getElementById(active) && main.contains(document.getElementById(active))) {
@@ -4589,7 +4783,7 @@ function viewOverview() {
 }
 
 // ===================================================================== Exposures
-const TAB_TITLES = { overview: 'Investments overview', exposures: 'Exposures', holdings: 'Holdings', options: 'Options', hedge: 'Hedge calculator', history: 'Investment history', funds: 'Funds', settings: 'Investment settings' };
+const TAB_TITLES = { overview: 'Investments overview', exposures: 'Exposures', holdings: 'Holdings', gains: 'Cost base and gains', options: 'Options', hedge: 'Hedge calculator', history: 'Investment history', funds: 'Funds', settings: 'Investment settings' };
 const SUBS = [['currency', 'Currency'], ['country', 'Country / region'], ['sector', 'Sector'], ['index', 'Index'], ['names', 'Single names'], ['taxGroup', 'Tax treatment'], ['accountType', 'Account type'], ['platform', 'Platform']];
 function viewExposures() {
   if (!R) return '';
@@ -5048,7 +5242,7 @@ function viewHoldings() {
   return `<div class="toolbar">
       <label class="ctl">Values I'm entering are as of ${DateField.html({ id: 'entryDate', value: entry, label: 'Entry date', max: 'today' })}</label>
       <span class="faint small">Listed holdings: enter shares and they're priced at the valuation date's close. Others: enter the value and its date; it's rolled forward with its price or a proxy index. Book value only in taxable accounts.</span>
-      <span class="spacer"></span><button class="btn" id="addAccount">+ Add account</button></div>${accHtml || `<div class="panel empty">
+      <span class="spacer"></span><button class="btn" data-importholdings="1">Import holdings file</button> <button class="btn" id="addAccount">+ Add account</button></div>${accHtml || `<div class="panel empty">
       <b>No investment accounts yet</b>Add each account you hold investments in (for example a TFSA at your broker), then its holdings: shares for listed
       stocks and ETFs, or a value for funds. Using the app on another device already? <button class="linkbtn" data-shell="sync">Set up sync</button> or <button class="linkbtn" data-shell="restore">restore a backup</button>.
       <div style="margin-top:12px"><button class="btn primary" data-addacct="1">+ Add your first account</button></div></div>`}`;
@@ -5602,6 +5796,119 @@ async function start() {
   document.dispatchEvent(new Event('exposure:ready'));
   refreshMarket(false);
 }
+// ===================================================================== holdings report import, cost base and gains
+function pickHoldingsFile() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.csv,text/csv';
+  inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; if (f) f.text().then(t => holdingsImportDialog(t, f.name)).catch(() => window.Shell.toast("Couldn't read that file.")); });
+  inp.click();
+}
+function holdingsImportDialog(text, fileName) {
+  const rep = C.parseHoldingsReport(text);
+  if (!rep.ok) { window.Shell.toast(rep.error, { timeout: 9000 }); return; }
+  const fromName = /(\d{4}-\d{2}-\d{2})/.exec(fileName || '');
+  const asOf = rep.asOf || (fromName && fromName[1]) || C.iso(new Date());
+  const targets = C.holdingsTargets(state, rep, rep.platform);
+  const accLabel = a => `${a.platform} · ${a.type}`;
+  // holdings that would be removed with the suggested accounts (the file is the whole account)
+  const inFile = {};
+  for (const r of rep.rows) { const t = targets[r.acctName + '|' + r.acctType]; const m = C.holdingSecId(r, state); if (t && m.id) (inFile[t] = inFile[t] || new Set()).add(m.id); }
+  const gone = state.positions.filter(p => inFile[p.accountId] && !inFile[p.accountId].has(p.secId)).map(p => (C.getSec(p.secId, state) || { symbol: p.secId }).symbol);
+  const rowsHtml = rep.accounts.map((a, i) => `<tr><td><b>${esc(a.name)}</b>${a.name !== a.type ? ` <span class="faint small">${esc(a.type)}</span>` : ''}<div class="hsub">${a.n} holding${a.n === 1 ? '' : 's'}</div></td>
+    <td><select name="t${i}" aria-label="Account for ${esc(a.name)}"><option value="new" ${targets[a.key] === 'new' ? 'selected' : ''}>New account (${esc(C.holdingsAcctType(a.type))})</option>
+    ${state.accounts.map(x => `<option value="${esc(x.id)}" ${targets[a.key] === x.id ? 'selected' : ''}>${esc(accLabel(x))}</option>`).join('')}<option value="skip">Leave out</option></select></td></tr>`).join('');
+  openDialog(`<form><h2>Import holdings</h2>
+    <p class="note" style="margin-top:0">${esc(rep.platform)} holdings report, ${rep.rows.length} holdings in ${rep.accounts.length} account${rep.accounts.length === 1 ? '' : 's'}. The file is read here in your browser; account numbers are not kept.</p>
+    <div class="row"><label>Platform<input type="text" name="platform" value="${esc(rep.platform)}" required></label>
+    <label>Holdings as of<input type="text" name="asof" value="${esc(asOf)}" placeholder="yyyy-mm-dd" required pattern="\\d{4}-\\d{2}-\\d{2}"></label></div>
+    <div class="tablewrap"><table><thead><tr><th>In the file</th><th>Goes to</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>
+    <p class="note">Each account is replaced by what the file shows: shares, values, and the broker's book value (cost base) for taxable accounts.${gone.length ? ` <b>No longer in the file, so removed: ${esc(gone.slice(0, 12).join(', '))}${gone.length > 12 ? '…' : ''}.</b>` : ''} You can undo the import.</p>
+    ${rep.skipped.length ? `<p class="note">Left out: ${esc(rep.skipped.join('; '))}</p>` : ''}
+    <menu><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Import</button></menu></form>`, fd => {
+    const date = String(fd.get('asof') || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(new Date(date + 'T12:00:00Z')) || date > C.iso(new Date())) { window.Shell.toast('Enter the report date as yyyy-mm-dd, not in the future.'); return false; }
+    const platform = String(fd.get('platform') || '').trim() || rep.platform;
+    const tg = {}; rep.accounts.forEach((a, i) => { tg[a.key] = fd.get('t' + i); });
+    const used = Object.values(tg).filter(v => v !== 'new' && v !== 'skip');
+    if (new Set(used).size !== used.length) { window.Shell.toast('Two accounts in the file point at the same account. Pick a different one for each.'); return false; }
+    if (!Object.values(tg).some(v => v !== 'skip')) { window.Shell.toast('Nothing to import: every account is left out.'); return false; }
+    const before = state, res = C.applyHoldingsImport(state, rep, tg, { platform, asOf: date }), s = res.summary;
+    if (window.Shell && window.Shell.restorePoint) window.Shell.restorePoint('Before importing holdings').catch(() => {});
+    state = res.state; save(); recompute(); render();
+    undoToast(`Imported ${s.added + s.updated} holdings as of ${dateLabel(s.date)}${s.added ? `, ${s.added} new` : ''}${s.removed.length ? `, ${s.removed.length} removed` : ''}${s.newAccounts ? `, ${s.newAccounts} new account${s.newAccounts === 1 ? '' : 's'}` : ''}.`,
+      () => { if (state !== res.state) { window.Shell.toast("Too much has changed since that import to undo it. Use Restore (a restore point was saved) instead."); return; } state = before; save(); recompute(); render(); });
+    refreshMarket(false);
+  });
+}
+function viewGains() {
+  const imps = state.imports || [];
+  const head = `<div class="toolbar"><span class="faint small">Cost base is the broker's book value in C$ from your holdings reports. Import one report a month and the app works out what you bought and sold in between.</span><span class="spacer"></span><button class="btn" data-importholdings="1">Import holdings file</button></div>`;
+  const all = C.compute(state, market, { date: S.valDate }), cad = v => plain(v, 0);
+  const sign = v => (v === null || v === undefined || !isFinite(v) ? '<span class="faint">–</span>' : v < -0.5 ? `<span class="neg">${plain(v)}</span>` : plain(Math.abs(v) < 0.5 ? 0 : v));
+  // unrealized, taxable accounts
+  const rows = all.valued.filter(v => v.account && C.isTaxable(v.account) && v.sec && v.sec.kind !== 'cash' && C.num(v.pos.bookCad) !== null)
+    .map(v => ({ v, book: C.num(v.pos.bookCad), mv: v.mvCAD, gain: v.mvCAD !== null ? v.mvCAD - C.num(v.pos.bookCad) : null, q: v.sec.kind === 'option' ? C.num(v.pos.qty) : C.num(v.pos.units) }))
+    .sort((a, b) => Math.abs(b.gain || 0) - Math.abs(a.gain || 0));
+  const tb = rows.reduce((t, r) => t + r.book, 0), tm = rows.reduce((t, r) => t + (r.mv || 0), 0), tg = rows.reduce((t, r) => t + (r.gain || 0), 0);
+  const unreal = rows.length ? `<section class="panel"><header><h2>Unrealized gains, taxable accounts</h2><span class="faint small">in C$ at ${dateLabel(S.valDate)} · currency moves are part of the gain</span></header>
+    <div class="tablewrap"><table><thead><tr><th>Holding</th><th>Account</th><th class="n">Quantity</th><th class="n">Cost base</th><th class="n">Per unit</th><th class="n">Value</th><th class="n">Gain</th><th class="n">%</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td class="hcell"><div class="hname">${esc(r.v.sec.symbol)}</div><div class="hsub">${esc(r.v.sec.name || '')}</div></td><td><span class="small">${esc(r.v.account.platform)} ${esc(r.v.account.type)}</span></td>
+      <td class="n">${r.q !== null ? esc(plain(r.q, 4).replace(/\.?0+$/, '')) : '–'}</td><td class="n">${sign(r.book)}</td><td class="n">${r.q && r.v.sec.kind !== 'option' ? plain(r.book / r.q, 2) : '<span class="faint">–</span>'}</td>
+      <td class="n">${sign(r.mv)}</td><td class="n">${sign(r.gain)}</td><td class="n">${r.gain !== null && Math.abs(r.book) > 0.5 ? pct(r.gain / Math.abs(r.book), 1) : '<span class="faint">–</span>'}</td></tr>`).join('')}
+    <tr class="total"><td>Total</td><td></td><td></td><td class="n">${sign(tb)}</td><td></td><td class="n">${sign(tm)}</td><td class="n">${sign(tg)}</td><td class="n">${Math.abs(tb) > 0.5 ? pct(tg / Math.abs(tb), 1) : ''}</td></tr></tbody></table></div>
+    <p class="note">Cost base is average cost as your broker reports it. It does not know about shares of the same security held at another broker, or losses the tax rules deny, so check it before filing. Short options show a negative cost (the premium received).</p></section>` : '';
+  // foreign property
+  const yr = String(S.valDate).slice(0, 4), fc = C.foreignCost(state, yr);
+  const foreign = fc.max ? `<section class="panel"><header><h2>Foreign property check, ${esc(yr)}</h2></header>
+    <dl class="kv"><dt>Highest cost at a report date</dt><dd><b>C$${cad(fc.max.cost)}</b> <span class="faint">${dateLabel(fc.max.date)}</span></dd>
+    <dt>Latest report</dt><dd>C$${cad(fc.latest.cost)} <span class="faint">${dateLabel(fc.latest.date)}</span></dd>
+    <dt>Reporting threshold</dt><dd>C$${cad(fc.limit)} ${fc.max.cost > fc.limit ? '<span class="badge warn">Over</span>' : '<span class="badge ok">Under</span>'}</dd></dl>
+    <p class="note">US-listed securities and US cash in taxable accounts, at cost; options and anything outside these reports are not counted. Canadian-listed funds that hold foreign shares do not count. Over C$100,000 at any time in the year means a T1135 form with your return: this is a prompt to check, not tax advice.</p></section>` : '';
+  // activity between reports
+  const ev = C.deduceActivity(state, d => { const f = C.fxOn(market, d); return f ? f.value : null; });
+  const label = { buy: 'Bought', sell: 'Sold', short: 'Sold short', cover: 'Bought back', adjust: 'Cost base changed' };
+  const accName = id => { const a = state.accounts.find(x => x.id === id); return a ? `${a.platform} ${a.type}` : ''; };
+  const realized = ev.filter(e => e.taxable && (e.kind === 'sell' || e.kind === 'cover') && typeof e.gainCad === 'number');
+  const years = [...new Set(realized.map(e => e.to.slice(0, 4)))].sort().reverse();
+  const totals = years.map(y => { const g = realized.filter(e => e.to.slice(0, 4) === y); return `<dt>Realized in ${esc(y)}, taxable</dt><dd><b>${sign(g.reduce((t, e) => t + e.gainCad, 0))}</b> <span class="faint">${g.some(e => e.estimated) ? 'includes estimated proceeds' : 'from the proceeds you entered'}</span></dd>`; }).join('');
+  const activity = imps.length < 2 ? `<section class="panel"><header><h2>Activity between reports</h2></header><p class="note" style="margin:0">${imps.length ? `One report so far (${dateLabel(imps[0].date)}): it is the starting point. Import next month's report and the buys and sells in between appear here.` : 'Import a holdings report to start. The first one sets the opening cost base.'}</p></section>`
+    : `<section class="panel"><header><h2>Activity between reports</h2><span class="faint small">worked out from the change in quantity and book value</span></header>
+    ${totals ? `<dl class="kv">${totals}</dl>` : ''}
+    ${ev.length ? `<div class="tablewrap"><table><thead><tr><th>Between</th><th>Holding</th><th>Account</th><th>What</th><th class="n">Quantity</th><th class="n">Cost (C$)</th><th class="n" title="Sales: what you received. Type the real figure from your trade confirmation to replace the estimate.">Proceeds (C$)</th><th class="n">Gain (C$)</th></tr></thead><tbody>
+    ${ev.map(e => { const closing = e.kind === 'sell' || e.kind === 'cover';
+      const shown = e.proceedsCad === null ? '' : plain(Math.abs(e.proceedsCad), 2);
+      return `<tr><td><span class="small">${dateLabel(e.from)} to ${dateLabel(e.to)}</span></td><td><b>${esc(e.symbol)}</b></td><td><span class="small">${esc(accName(e.a))}</span></td><td>${label[e.kind]}${e.checkSuperficial ? ' <span class="badge warn" title="Sold at a loss and the same security was bought around the same time: the loss may be denied (superficial loss rule).">Check loss rule</span>' : ''}</td>
+      <td class="n">${e.qty ? esc(plain(e.qty, 4).replace(/\.?0+$/, '')) : ''}</td><td class="n">${sign(closing ? e.acbCad : e.costCad)}</td>
+      <td class="n">${closing ? `<input type="text" inputmode="decimal" class="units" style="width:110px" data-hiadj="${esc(e.id)}" data-hikind="${e.kind}" value="${e.estimated ? '' : esc(shown)}" placeholder="${shown ? '≈ ' + esc(shown) : 'enter'}" aria-label="${e.kind === 'cover' ? 'Cost to buy back' : 'Proceeds'} for ${esc(e.symbol)}">` : ''}</td>
+      <td class="n">${closing && e.taxable ? sign(e.gainCad) + (e.estimated && e.gainCad !== null ? ' <span class="faint small">est.</span>' : '') : closing ? '<span class="faint small">not taxable</span>' : ''}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="note" style="margin:0">No changes between the reports.</p>'}
+    <p class="note">A purchase's cost is exact. A sale's cost base is exact, but what you received is estimated from the two reports' prices (and the Bank of Canada rate for US holdings) until you type the real amount. Anything bought and sold again between two reports, and dividends, cannot be seen this way.</p></section>`;
+  const list = imps.length ? `<section class="panel"><header><h2>Reports imported</h2></header><div class="tablewrap"><table><thead><tr><th>As of</th><th>Platform</th><th class="n">Holdings</th><th></th></tr></thead><tbody>
+    ${imps.slice().reverse().map(i => `<tr><td>${dateLabel(i.date)}</td><td>${esc(i.platform)}</td><td class="n">${i.rows.length}</td><td class="rowacts"><button class="btn small ghost danger" data-delimport="${esc(i.platform)}|${esc(i.date)}" title="Forget this report (your current holdings stay as they are)" aria-label="Forget the ${esc(i.date)} report">✕</button></td></tr>`).join('')}</tbody></table></div></section>` : '';
+  const empty = !imps.length && !rows.length ? `<div class="panel empty"><b>No holdings report yet</b>Export the holdings report from your broker (Wealthsimple is supported so far) and import it here. It fills in your accounts, shares and cost base in one step.
+    <div style="margin-top:12px"><button class="btn primary" data-importholdings="1">Import holdings file</button></div></div>` : '';
+  return head + empty + unreal + foreign + (empty ? '' : activity) + list;
+}
+(() => {
+  const main = $('#invMain');
+  main.addEventListener('click', e => {
+    if (e.target.closest('[data-importholdings]')) { pickHoldingsFile(); return; }
+    const del = e.target.closest('[data-delimport]');
+    if (del) {
+      const before = (state.imports || []).slice(), [pl, d] = del.dataset.delimport.split('|');
+      state.imports = before.filter(i => !(i.platform === pl && i.date === d)); save(); render();
+      undoToast(`Forgot the ${dateLabel(d)} report.`, () => { state.imports = before; save(); render(); });
+    }
+  });
+  main.addEventListener('change', e => {
+    const t = e.target.closest('[data-hiadj]'); if (!t) return;
+    state.importAdj = state.importAdj || {};
+    const raw = String(t.value).trim();
+    if (raw === '') delete state.importAdj[t.dataset.hiadj];
+    else { const n = C.num(raw); if (n === null || n < 0) { window.Shell.toast('Enter the amount in C$, for example 12,345.67'); render(); return; } state.importAdj[t.dataset.hiadj] = t.dataset.hikind === 'cover' ? -n : n; }
+    save(); render();
+  });
+})();
+
 window.ExposureApp = {
   get state() { return state; }, get result() { return R; }, get ready() { return !!(state && market); }, get S() { return S; },
   refreshMarket, setMarketCache: m => { M = m; recompute(); render(); }, render, refresh: () => { recompute(); render(); }, go: tab => { S.tab = tab; render(); },
