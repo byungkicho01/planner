@@ -22,9 +22,17 @@ folder in your own Google Drive. Nothing personal is in these files.
 ## Move your data in and turn on sync
 1. In your current copy (the file on your computer): Income & spending > Accounts & data > Download backup.
 2. Open https://YOUR-NAME.github.io/planner/ and choose "restore a backup" on the first screen.
-3. Sidebar: "Sync is off · Set up". Paste the Client ID, name the device, optionally set a passphrase, Turn on sync.
+3. Sidebar: "Sync is off · Set up" (on a phone: More > Sync between devices). Paste the Client ID, name the
+   device, optionally set a passphrase, Turn on sync.
 4. In the sync screen, "Copy a setup link" and open it on your phone (Chrome: Share > Send to your devices).
    Turn on sync there with the same Google account (and passphrase). Chrome menu > Add to home screen.
 
 ## Update
-Upload a newer build over these files (keep your config.js).
+Upload a newer build over these files (keep your config.js). Upload index.html, sw.js and xlsx.js together:
+xlsx.js is the Excel reader, fetched only when an Excel file is imported. An open copy of the app shows
+"A newer version of the planner is ready" with a Reload button once the new files are online.
+
+## One app, two layouts
+The same files serve a computer and a phone. On a screen up to 760 px wide the app opens on "At a glance",
+moves the three parts to a bar at the bottom, turns wide tables into lists and puts backup, restore, sync and
+appearance under More. On a computer the same things are under Settings in the sidebar.
