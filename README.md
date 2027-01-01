@@ -32,6 +32,14 @@ Upload a newer build over these files (keep your config.js). Upload index.html, 
 xlsx.js is the Excel reader, fetched only when an Excel file is imported. An open copy of the app shows
 "A newer version of the planner is ready" with a Reload button once the new files are online.
 
+## Security notes
+- index.html carries a Content-Security-Policy line near the top: it lists a fingerprint of every script in the page, so
+  nothing else can run, and it names the only sites the page may contact (Bank of Canada, US Treasury, TMX, Google).
+  If any script inside index.html is edited, the fingerprints must be recalculated, or that script will not run.
+- Data from a backup, from Google Drive or from the browser's storage is cleaned before it is used (window.MFP_CLEAN).
+- The sync passphrase is never stored: the browser keeps a key made from it that cannot be read back. The Google
+  sign-in is kept in memory only, so sync asks for one tap each time the app is opened.
+
 ## One app, two layouts
 The same files serve a computer and a phone. On a screen up to 760 px wide the app opens on "At a glance",
 moves the three parts to a bar at the bottom, turns wide tables into lists and puts backup, restore, sync and

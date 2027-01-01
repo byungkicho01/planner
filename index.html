@@ -1,8 +1,9 @@
 <!doctype html>
-<!-- Master Financial Planner, hosted build 20270101144133 -->
+<!-- Master Financial Planner, hosted build 20270101161000 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client 'sha256-GAwImbjDZNN/8WdXd3+nCBffn0Qp19XHQAm57cfLW5E=' 'sha256-FchmSBBvm2bhosfs3Jc2PwyDPR8oPdlCqt5iEthJAY0=' 'sha256-isFfavhdeh9M2nJKBcsXi+fqrmNxYfUX3jR9WpW/fdk=' 'sha256-rH8F6OEXgbDhcJJWuhzQq7ynDRAGeaJ7qT/UEzLAdi0=' 'sha256-0k89TbF6QHdfsttgLA51gmnVtW9DqBz1IC3NLTPMFtE=' 'sha256-sThvXRqWTWKwUr8jcp/neO+MefackbUBgbsas/nhGp0=' 'sha256-TVI6Ww2cBq7vYqSKYD3s8mcWf3AcA8MMBe5viYcflH4=' 'sha256-vyOLfy3KtNvR6eIY/uacarFv0lAI6a9YlBbiItsg1wk=' 'sha256-cuxYl7lKMeza4O3m02hz7RYGtRikimW8Fd8cMH9kB0c=' 'sha256-xo+zYkKz59qr/1k8yK5xl/PU7HXVgxkAPbdN3S4W3kk=' 'sha256-Pea/IixwhbkL8DUJOPwyHz6kqZ6kOpGi2Fs4pmRvFe8=' 'sha256-4+GGPwM3lVUGOOCA6EK9VxwYLKHm2sBwAmbjp5XIeXc=' 'sha256-ascddF/d5iUyhauia9T+Ei7m9IbCh8IAvWoDYD/Fz2g=' 'sha256-0eubqgfbvqaUg/EHkOOHdOf/RrtWqLi3Amdljyrx16U=' 'sha256-PR7Ylpt5CEZ/cv/BW5+OnO22R0HoFspzFKAdazUPfdw=' 'sha256-O8ACLps8+Q8Vn6pFox7u+GbVu1ivuMfx+9xj0Yz6NC8=' 'sha256-L0MGaXsik54nI7D74JkTJU4qxokHsjCFH5qE9SywCSw='; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; img-src 'self' data: blob:; font-src data:; connect-src 'self' https://www.bankofcanada.ca https://home.treasury.gov https://app-money.tmx.com https://www.googleapis.com https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Master Financial Planner</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='116' fill='%23F3F1EC'/%3E%3Cg fill='none' stroke-width='46'%3E%3Cpath d='M272.1 102.8A154 154 0 0 1 323.5 394.4' stroke='%2310203A'/%3E%3Cpath d='M289.4 389.9A138 138 0 0 1 118.3 246.4' stroke='%233D7BE0'/%3E%3Cpath d='M138.7 222.4A122 122 0 0 1 243.2 134.7' stroke='%231FB39C'/%3E%3C/g%3E%3C/svg%3E">
@@ -1651,7 +1652,49 @@ window.MFP_XLSX = (function () { let p = null; return function () { if (window.X
     s.onload = function () { if (window.XLSX) res(window.XLSX); else { p = null; rej(new Error('The spreadsheet reader failed to load.')); } };
     s.onerror = function () { p = null; rej(new Error('The spreadsheet reader could not be loaded. Check your connection and try again.')); };
     document.head.appendChild(s); })); }; })();
-window.MFP_BUILD = '20270101144133';
+/* Data from outside this page (a backup, the copy in Google Drive, the browser's own storage) is cleaned before use:
+   ids, dates, currency codes and other fixed values lose the characters that could be read as page code, so do the names
+   of months and accounts used as keys, and text where a number belongs is dropped. Names, descriptions and notes are
+   left as typed: they are escaped where they are shown. */
+window.MFP_CLEAN = (function () {
+  const ID = new Set(['id', 'accountId', 'secId', 'importId', 'asOf', 'date', 'from', 'to', 'home', 'a', 's', 'c', 'cat', 'owner', 'source', 'src', 'sign',
+    'color', 'theme', 'period', 'assetClass', 'last', 'dateOrder', 'links', 'exportedAt']);
+  const SOFT = new Set(['type', 'kind']);
+  const CCY = new Set(['ccy', 'currency', 'reportCcy']);
+  const NUM = new Set(['amount', 'conf', 'mv', 'book', 'bookCad', 'qty', 'iv', 'at', 'added', 'dups', 'skipped', 'budget', 'rate', 'payment', 'threshold',
+    'hedgeRatio', 'rsuTax', 'startYear', 'startAge', 'startNW', 'contrib', 'inflation', 'endAge', 'total', 'fx', 'bc', 'values', 'created', 'updated',
+    'savedAt', 'createdAt', 'version', 'lastBackup']);
+  const NUMKIDS = new Set(['haircuts', 'counts']);
+  const SKIP = new Set(['formats', 'memory']); // column names and merchant keys, kept exactly as they are
+  const S1 = /[<>"'`]/g, S2 = /[<>"`]/g, T1 = /[<>"'`&]/;
+  function str(v, k, pk) {
+    if (NUMKIDS.has(pk) || NUM.has(k)) return T1.test(v) ? null : v;
+    if (ID.has(k)) return v.replace(S1, '');
+    if (SOFT.has(k)) return v.replace(S2, '');
+    if (CCY.has(k)) return /^[A-Za-z]{0,6}$/.test(v) ? v : v.replace(/[^A-Za-z]/g, '').slice(0, 6);
+    return v;
+  }
+  function walk(v, k, pk, depth) {
+    if (typeof v === 'string') return str(v, k, pk);
+    if (!v || typeof v !== 'object' || depth > 40) return v;
+    if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = walk(v[i], k, pk, depth + 1); return v; }
+    const strict = k === 'balances' || pk === 'balances';
+    for (const key of Object.keys(v)) {
+      if (SKIP.has(key)) continue;
+      const val = walk(v[key], key, k, depth + 1);
+      const nk = key.replace(strict ? S1 : S2, '');
+      if (nk === key) v[key] = val;
+      else { delete v[key]; if (nk && !(nk in v)) v[nk] = val; }
+    }
+    return v;
+  }
+  return function (st) { try { return walk(st, '', '', 0); } catch (e) { return st; } };
+})();
+// forms in this app never send anything anywhere: Enter must not reload the page
+document.addEventListener('submit', e => { if (e.target && e.target.hasAttribute && e.target.hasAttribute('data-nosubmit')) e.preventDefault(); }, true);
+// the planner is not meant to be shown inside another site's page
+try { if (window.top !== window.self) document.documentElement.style.display = 'none'; } catch (e) { document.documentElement.style.display = 'none'; }
+window.MFP_BUILD = '20270101161000';
 /* A phone opens on At a glance. The address is set before the router reads it; a reload, the Back button and a sync setup link keep theirs. */
 try { (function () { var n = performance.getEntriesByType('navigation')[0];
   if (window.matchMedia('(max-width: 760px)').matches && (!n || n.type === 'navigate') && !/^#sync=/.test(location.hash)) history.replaceState(null, '', location.pathname + location.search + '#home'); })(); } catch (e) { /* older browser: opens where it was */ }
@@ -4000,6 +4043,7 @@ H.catForSide = (cat, side) => {
   return side === 'liab' ? 'loan' : 'otherA';
 };
 H.CCYS = ['CAD', 'USD', 'EUR', 'GBP', 'CHF', 'JPY', 'CNY', 'HKD', 'KRW', 'INR', 'SGD', 'AUD', 'NZD', 'MXN'];
+H.okCcy = c => (H.CCYS.includes(c) ? c : 'CAD'); // an account's currency is always one of the list
 // every currency other than USD is kept as units per CAD (the rate you type on Update balances)
 H.CSYM = { CAD: 'C$', USD: 'US$', EUR: '€', GBP: '£', JPY: '¥', CNY: 'CN¥', KRW: '₩', INR: '₹' };
 H.sym = c => H.CSYM[c] || (c ? c + ' ' : 'C$');
@@ -4058,13 +4102,14 @@ H.fresh = (invAccounts) => {
 };
 H.migrate = (st, invAccounts) => {
   if (!st || typeof st !== 'object' || !Array.isArray(st.accounts)) return H.fresh(invAccounts);
+  if (typeof globalThis.MFP_CLEAN === 'function') st = globalThis.MFP_CLEAN(st);
   st.settings = Object.assign(JSON.parse(JSON.stringify(H.SETTINGS_DEFAULT)), st.settings || {});
   st.settings.owners = Object.assign({}, H.SETTINGS_DEFAULT.owners, st.settings.owners || {});
   st.settings.haircuts = Object.assign({}, H.SETTINGS_DEFAULT.haircuts, st.settings.haircuts || {});
   for (const k of ['balances', 'fx', 'notes', 'contrib']) if (!st[k] || typeof st[k] !== 'object') st[k] = {};
   if (!Array.isArray(st.imports)) st.imports = [];
   st.plan = Object.assign(JSON.parse(JSON.stringify(H.PLAN_DEFAULT)), st.plan || {});
-  for (const a of st.accounts) { if (!Array.isArray(a.links)) a.links = []; if (!H.CATS[a.cat]) a.cat = 'otherA'; if (!a.owner) a.owner = 'J'; }
+  for (const a of st.accounts) { if (!Array.isArray(a.links)) a.links = []; if (!H.CATS[a.cat]) a.cat = 'otherA'; if (!a.owner) a.owner = 'J'; a.ccy = H.okCcy(a.ccy); }
   H.syncLinks(st, invAccounts || []);
   return st;
 };
@@ -4508,7 +4553,7 @@ H.applyMainImport = (st, parsed, mapping, { overwrite = false, file = 'workbook'
     if (mp.target === 'new') {
       if (mp.group && groups[mp.group]) acc = groups[mp.group];
       else {
-        acc = { id: H.uid('a'), name: mp.name || col.name, inst: col.group || '', cat: mp.cat || col.cat, ccy: mp.accCcy || mp.ccy || col.ccy, owner: mp.owner || col.owner, archived: false, links: [], rate: null, payment: null, home: null, source: 'import' };
+        acc = { id: H.uid('a'), name: mp.name || col.name, inst: col.group || '', cat: mp.cat || col.cat, ccy: H.okCcy(mp.accCcy || mp.ccy || col.ccy), owner: mp.owner || col.owner, archived: false, links: [], rate: null, payment: null, home: null, source: 'import' };
         st.accounts.push(acc); created++;
         if (mp.group) groups[mp.group] = acc;
       }
@@ -4714,8 +4759,10 @@ const b64 = bytes => { let s = ''; const CH = 0x8000; for (let i = 0; i < bytes.
 const unb64 = str => { const s = root.atob ? root.atob(str) : Buffer.from(str, 'base64').toString('binary'); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; };
 const pipe = async (bytes, Stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new Stream('gzip'))).arrayBuffer());
 SC.ITER = 310000;
+// what a device keeps in place of the passphrase: a key that can lock and open the copy but cannot be read back as text
+SC.passKey = pass => subtle().importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
 const keyFrom = async (pass, salt, iter) => {
-  const base = await subtle().importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveKey']);
+  const base = typeof pass === 'string' ? await SC.passKey(pass) : pass;
   return subtle().deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 };
 SC.pack = async (doc, pass) => {
@@ -5723,7 +5770,7 @@ function viewSettings() {
   const pxTimes = Object.values(M.px || {}).map(r => r.at).filter(Boolean);
   return `<div class="grid two">
   <div class="panel"><header><h2>Settings</h2></header>
-    <form id="settingsForm" class="kv" onsubmit="return false">
+    <form id="settingsForm" class="kv" data-nosubmit>
       <dt><label for="setThreshold">Concentration flag</label></dt><dd><input type="number" id="setThreshold" data-setting="threshold" value="${esc(st.threshold)}" min="1" max="100" step="0.5" style="width:90px"> % of total value</dd>
       <dt><label for="setRsu">Tax on unvested RSUs</label></dt><dd><input type="number" id="setRsu" data-setting="rsuTax" value="${esc(st.rsuTax === undefined || st.rsuTax === null || st.rsuTax === '' ? C.RSU_TAX_DEFAULT : st.rsuTax)}" min="0" max="100" step="0.01" style="width:90px"> % <span class="faint small">taken off unvested RSUs everywhere; use your own marginal rate</span></dd>
       <dt><label for="setHedgeAt">Platform you can hedge at</label></dt><dd><input type="text" id="setHedgeAt" data-setting="hedgePlatform" value="${esc(st.hedgePlatform || '')}" placeholder="as named on Holdings" style="width:200px"> <span class="faint small">splits USD exposure on Exposures &gt; Currency</span></dd>
@@ -6154,7 +6201,7 @@ async function restore(file) {
   if (window.Shell) return window.Shell.restoreFile(file);
   try {
     const j = JSON.parse(await file.text());
-    const st = j.state || j;
+    const st = window.MFP_CLEAN(j.state || j);
     if (!st.accounts || !st.positions) throw new Error('not an Exposure backup');
     state = Object.assign(C.seedState(), st, { settings: Object.assign(C.seedState().settings, st.settings || {}) });
     save(); recompute(); render(); toast('Restored');
@@ -6163,7 +6210,7 @@ async function restore(file) {
 
 // ===================================================================== start
 async function start() {
-  state = await Store.get('state');
+  state = window.MFP_CLEAN(await Store.get('state'));
   if (!state || !state.accounts) state = C.seedState();
   state.customSecs = state.customSecs || {}; state.overrides = state.overrides || {};
   state.settings = Object.assign({ threshold: 10, divYield: '', reportCcy: 'CAD', hedgeRatio: 50, rsuTax: C.RSU_TAX_DEFAULT }, state.settings || {});
@@ -6303,6 +6350,7 @@ window.ExposureApp = {
   fxOn: d => { const f = market ? C.fxOn(market, d) : null; return f ? f.value : null; },
   exportState: () => state,
   async importState(st) {
+    st = window.MFP_CLEAN(st);
     state = Object.assign(C.seedState(), st, { settings: Object.assign(C.seedState().settings, st.settings || {}) });
     await Store.set('state', state); recompute(); render();
   },
@@ -6426,6 +6474,7 @@ start();
   function migrate(st) {
     const f = C.freshState();
     if (!st || typeof st !== 'object') return f;
+    st = window.MFP_CLEAN(st);
     st.settings = Object.assign({}, f.settings, st.settings || {});
     for (const k of ['categories', 'transactions', 'imports', 'rules', 'reviewLog']) if (!Array.isArray(st[k])) st[k] = k === 'categories' ? f.categories : [];
     if (!st.memory || typeof st.memory !== 'object') st.memory = {};
@@ -8133,7 +8182,7 @@ start();
     let parts = t && t.splits && t.splits.length ? t.splits.map(x => ({ cat: x.cat || '', amt: Math.abs(x.amount).toFixed(2) })) : null;
     const o = t && t.orig;
     d.innerHTML = `<div class="dlg-head"><h3>${t ? (imported ? 'Edit transaction' : 'Edit manual entry') : 'Add a transaction'}</h3></div>
-      <form class="dlg-body txform" novalidate onsubmit="return false">
+      <form class="dlg-body txform" novalidate data-nosubmit>
         ${imported ? `<p class="txorig">${o ? `<b>Changed by you.</b> On the statement: ${esc(fdate(o.date))} · ${esc(o.desc)} · ${esc(fmSignedIn(o.amount, accCcy(o.account || t.account)))}${o.account && o.account !== t.account ? ` · ${esc(o.account)}` : ''} <button type="button" class="linkbtn" data-txact="revert">Put back the statement's values</button>` : 'From an imported statement. Changes you make here are kept, and importing the same statement again still recognizes it.'}</p>` : ''}
         <div class="segmented txdir" role="group" aria-label="Money in or out"><button type="button" data-dir="out" aria-pressed="${dir0 === 'out'}">Money out</button><button type="button" data-dir="in" aria-pressed="${dir0 === 'in'}">Money in</button></div>
         <div class="txgrid">
@@ -9337,7 +9386,7 @@ function contribDialog(id) {
   const d = $('#homeDlg');
   const fmtv = v => (v ? nf2.format(v) : '');
   d.innerHTML = `<div class="dlg-head"><h3>What you put into ${esc(a.name)}</h3></div>
-    <form class="dlg-body ctform" onsubmit="return false">
+    <form class="dlg-body ctform" data-nosubmit>
       <p class="small muted" style="margin:0">Net of withdrawals, in ${esc(sym)}. A withdrawal is a negative number. Leave a month empty if nothing went in.</p>
       <div class="ctfill"><span>Same amount every month:</span><input type="text" inputmode="decimal" id="ctAmt" placeholder="e.g. 500" aria-label="Amount every month">
         <label>from <select id="ctFrom" aria-label="From month">${ms.slice().reverse().map(m => `<option value="${m}">${esc(mlabel(m))}</option>`).join('')}</select></label>
@@ -9560,7 +9609,7 @@ function viewAccounts() {
     <div class="h-panel ux-acc-people" style="margin-bottom:20px"><header><h2>People</h2><span class="spacer"></span><span class="h-faint small">the names shown as each account's owner</span></header><div class="h-fields">
       <label>First person<input type="text" id="own-J" data-hown="J" value="${esc(ow.J)}"></label><label>Second person<input type="text" id="own-C" data-hown="C" value="${esc(ow.C)}"></label><label>Shared accounts<input type="text" id="own-JC" data-hown="JC" value="${esc(ow.JC)}"></label></div></div>
     <div class="h-panel ux-acc-add" id="uxAccAdd" style="margin-bottom:20px"><header><h2>Add an account</h2><span class="spacer"></span><span class="h-faint small">Assets add to your net worth; liabilities (what you owe) subtract.</span></header>
-      <form class="h-fields" data-hform="add" onsubmit="return false">
+      <form class="h-fields" data-hform="add" data-nosubmit>
       <fieldset class="h-segfield"><legend>Type</legend><div class="h-seg" role="radiogroup" aria-label="Asset or liability">
         <label class="${addSide === 'asset' ? 'on' : ''}"><input type="radio" name="side" value="asset" ${addSide === 'asset' ? 'checked' : ''}> Asset</label>
         <label class="${addSide === 'liab' ? 'on' : ''}"><input type="radio" name="side" value="liab" ${addSide === 'liab' ? 'checked' : ''}> Liability</label></div></fieldset>
@@ -9986,7 +10035,7 @@ function backup() {
   let enc = false;
   try { enc = localStorage.getItem('mfp:backupEnc') === '1'; } catch (e) { /* storage blocked */ }
   const d = sdlg(`<div class="dlg-head"><h3>Download a backup</h3></div>
-    <form class="dlg-body bkform" onsubmit="return false">
+    <form class="dlg-body bkform" data-nosubmit>
       <p>One file with everything: income &amp; spending, investments and net worth. Keep it somewhere safe, like a cloud drive folder.</p>
       <label class="inline"><input type="checkbox" id="bkEnc" ${enc ? 'checked' : ''}> Protect it with a passphrase</label>
       <div id="bkPass" class="bkpass" ${enc ? '' : 'hidden'}>
@@ -10063,7 +10112,7 @@ function askPass(fileName, msg) {
   return new Promise(resolve => {
     let done = false;
     const d = sdlg(`<div class="dlg-head"><h3>Protected backup</h3></div>
-      <form class="dlg-body bkform" onsubmit="return false"><p>${esc(fileName)} is protected with a passphrase.</p>
+      <form class="dlg-body bkform" data-nosubmit><p>${esc(fileName)} is protected with a passphrase.</p>
         <label>Passphrase<input type="password" id="bkOpen" autocomplete="current-password"></label><p class="txerr" id="bkErr" role="alert">${esc(msg || '')}</p></form>
       <div class="dlg-foot"><button class="btn" data-sx="close">Cancel</button><button class="btn primary" data-sx="open">Open</button></div>`, (e, dd) => {
       if (!e.target.closest('[data-sx="open"]')) return;
@@ -10267,7 +10316,7 @@ const ls = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
   set(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage blocked */ } },
 };
-const meta = Object.assign({ on: false, clientId: '', deviceId: '', deviceName: '', email: '', pass: '', fileId: '', base: {}, histBase: [],
+const meta = Object.assign({ on: false, clientId: '', deviceId: '', deviceName: '', email: '', locked: false, fileId: '', base: {}, histBase: [],
   changed: {}, lastSync: 0, lastCheck: 0, remoteModified: '' }, ls.get(KEY, {}));
 if (!meta.deviceId) meta.deviceId = 'd' + Math.random().toString(36).slice(2, 10);
 if (!meta.deviceName) meta.deviceName = SC.deviceName(navigator.userAgent);
@@ -10309,7 +10358,34 @@ function statusText() {
 }
 
 // ---------------------------------------------------------------- Google sign-in (Google Identity Services, token model)
-let token = ls.get(TKEY, null);
+// kept in memory only: after the app is reopened, one tap on "Sync now" signs in again
+let token = null; ls.set(TKEY, null);
+// the passphrase itself is never stored. A key made from it (it can't be turned back into the passphrase) is kept in the
+// browser's database; meta.locked says whether the Drive copy is locked
+let secret = null, keyLoaded = false;
+const kdb = () => new Promise((res, rej) => { const q = indexedDB.open('mfp-keys', 1); q.onupgradeneeded = () => q.result.createObjectStore('kv'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+async function keyPut(v) {
+  try { const db = await kdb(); await new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); if (v) tx.objectStore('kv').put(v, 'sync'); else tx.objectStore('kv').delete('sync'); tx.oncomplete = res; tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error); }); db.close(); return true; }
+  catch (e) { return false; }
+}
+async function keyGet() {
+  try { const db = await kdb(); const v = await new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get('sync'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); db.close(); return v || null; }
+  catch (e) { return null; }
+}
+async function setSecret(pass) {
+  secret = pass ? await SC.passKey(pass) : null;
+  meta.locked = !!pass; delete meta.pass; saveMeta();
+  await keyPut(secret); // if the browser refuses, the key lasts until the app is closed and the passphrase is asked for again
+}
+// the passphrase to lock or open the Drive copy with; a device that has lost its key asks for the passphrase
+function secretFor() { if (meta.locked && !secret) throw err('need-pass', 'Type your passphrase to sync on this device.'); return meta.locked ? secret : ''; }
+const keyReady = (async () => {
+  try {
+    if (typeof meta.pass === 'string' && meta.pass) await setSecret(meta.pass); // a passphrase saved by an earlier version
+    else { if ('pass' in meta) { delete meta.pass; saveMeta(); } if (meta.locked) secret = await keyGet(); }
+  } catch (e) { /* asked for again */ }
+  keyLoaded = true;
+})();
 const tokenOk = () => !!(token && token.v && token.exp > Date.now() + 60000);
 let gisLoading = null;
 function loadGis() {
@@ -10337,7 +10413,7 @@ function signIn() {
         client_id: tokenFor, scope: SCOPE,
         callback: r => {
           const w = waiting; waiting = null; if (!w) return;
-          if (r && r.access_token) { token = { v: r.access_token, exp: Date.now() + (Number(r.expires_in) || 3600) * 1000 }; ls.set(TKEY, token); w.res(token); }
+          if (r && r.access_token) { token = { v: r.access_token, exp: Date.now() + (Number(r.expires_in) || 3600) * 1000 }; w.res(token); }
           else w.rej(err('auth', (r && (r.error_description || r.error)) ? `Google sign-in: ${r.error_description || r.error}` : 'Google sign-in failed.'));
         },
         error_callback: e => {
@@ -10361,7 +10437,7 @@ async function drive(method, url, { body, type, text } = {}) {
   let r;
   try { r = await fetch(url, { method, headers: Object.assign({ Authorization: 'Bearer ' + token.v }, type ? { 'Content-Type': type } : {}), body }); }
   catch (e) { throw err('offline', "Couldn't reach Google Drive. Check your internet connection."); }
-  if (r.status === 401) { token = null; ls.set(TKEY, null); throw err('auth', 'Google sign-in expired. Tap Sync now.'); }
+  if (r.status === 401) { token = null; throw err('auth', 'Google sign-in expired. Tap Sync now.'); }
   if (!r.ok) {
     let m = ''; try { const j = await r.json(); m = (j.error && (j.error.message || j.error)) || ''; } catch (e) { /* not JSON */ }
     if (r.status === 403 && /has not been used|disabled/i.test(m)) m = 'the Google Drive API is turned off in your Google Cloud project. Turn it on (APIs & Services, Library, Google Drive API, Enable) and try again.';
@@ -10428,10 +10504,10 @@ async function run(first) {
   if (meta.fileId) { try { file = await D.info(meta.fileId); } catch (e) { if (e.status !== 404) throw e; meta.fileId = ''; } }
   if (!file) { file = await D.find(); meta.fileId = file ? file.id : ''; }
   // nothing new on either side: done without downloading
-  if (file && !localChanged && file.modifiedTime === meta.remoteModified && meta.lockState === (meta.pass ? 'locked' : 'open')) return;
+  if (file && !localChanged && file.modifiedTime === meta.remoteModified && meta.lockState === (meta.locked ? 'locked' : 'open')) return;
 
   let remote = null, remoteLocked = false;
-  if (file) { const r = await SC.unpack(await D.read(file.id), meta.pass); remote = r.doc; remoteLocked = r.enc; }
+  if (file) { const r = await SC.unpack(await D.read(file.id), secretFor()); remote = r.doc; remoteLocked = r.enc; }
   const parts = (remote && remote.parts) || {};
   const plan = {}, chosen = {};
   for (const p of SC.PARTS) {
@@ -10455,7 +10531,7 @@ async function run(first) {
   const pulling = SC.PARTS.filter(p => plan[p] === 'pull');
   if (pulling.length && window.Shell && window.Shell.restorePoint) await window.Shell.restorePoint('Before sync brought in changes', { minGap: pulling.some(p => chosen[p]) || first ? 0 : 3600e3 }).catch(() => {});
   const now = Date.now(), out = {};
-  let upload = !file || remoteLocked !== !!meta.pass;
+  let upload = !file || remoteLocked !== !!meta.locked;
   for (const p of APPLY_ORDER) {
     const r = parts[p];
     if (plan[p] === 'push') {
@@ -10487,7 +10563,7 @@ async function run(first) {
     if (file) { const cur = await D.info(meta.fileId).catch(() => null); if (cur && cur.modifiedTime !== file.modifiedTime) lost = true; }
     if (!lost) {
       const doc = { app: 'mfp', v: 1, updatedAt: now, by: me(), parts: out };
-      const text = await SC.pack(doc, meta.pass);
+      const text = await SC.pack(doc, secretFor());
       if (!meta.fileId) { const f = await D.create(); meta.fileId = f.id; }
       const w = await D.write(meta.fileId, text);
       meta.remoteModified = (w && w.modifiedTime) || '';
@@ -10501,7 +10577,7 @@ async function run(first) {
   if (lost) { meta.remoteModified = ''; again = true; }
   const ih = PARTS.investments.get();
   meta.histBase = lost ? preHist : ((ih && ih.history) || []).map(SC.histKey).sort();
-  meta.lockState = meta.pass ? 'locked' : 'open';
+  meta.lockState = meta.locked ? 'locked' : 'open';
   meta.changed = {};
   saveMeta();
   const pulled = SC.PARTS.filter(p => plan[p] === 'pull');
@@ -10599,7 +10675,7 @@ function howTo() {
 function renderDialog() {
   const d = dialogEl();
   const cid = clientId(), fromCfg = !!cfgClient() && !meta.clientId;
-  let h = `<form method="dialog" class="sync-form" onsubmit="return false">`;
+  let h = `<form method="dialog" class="sync-form" data-nosubmit>`;
   if (!meta.on) {
     h += `<h2 id="syncTitle">Sync between your devices</h2>
       <p>Your data is kept in a hidden folder in <b>your own Google Drive</b> that only this app can open, and each device picks up the latest copy. Use the same Google account on every device.</p>`;
@@ -10607,8 +10683,8 @@ function renderDialog() {
     h += `<label class="${fromCfg ? 'hidden' : ''}">Google sign-in ID<input type="text" id="syncClient" value="${esc(cid)}" placeholder="123456789012-abc….apps.googleusercontent.com" autocomplete="off" spellcheck="false"></label>
       ${fromCfg ? '' : howTo()}
       <label>This device's name<input type="text" id="syncDevice" value="${esc(meta.deviceName)}" maxlength="40"></label>
-      <label class="sync-chk"><input type="checkbox" id="syncLock" ${meta.pass ? 'checked' : ''}> Lock the Google Drive copy with a passphrase</label>
-      <div id="syncPassRow" ${meta.pass ? '' : 'hidden'}><label>Passphrase<input type="password" id="syncPass" value="${esc(meta.pass)}" autocomplete="new-password" minlength="8"></label>
+      <label class="sync-chk"><input type="checkbox" id="syncLock" ${meta.locked ? 'checked' : ''}> Lock the Google Drive copy with a passphrase</label>
+      <div id="syncPassRow" ${meta.locked ? '' : 'hidden'}><label>Passphrase<input type="password" id="syncPass" value="" placeholder="${meta.locked && secret ? 'Set on this device. Type a new one to change it' : ''}" autocomplete="new-password" minlength="8"></label>
         <p class="small muted">Type the same passphrase on each device. If it's forgotten, the Drive copy can't be opened; your devices keep their data.</p></div>
       <p class="sync-err" id="syncErr" role="alert">${status === 'tap' || status === 'error' ? esc(detail) : ''}</p>
       <menu><button class="btn" value="cancel" data-sync="close">Close</button><button class="btn primary" data-sync="on" ${webAddress() ? '' : 'disabled'}>Turn on sync</button></menu>`;
@@ -10617,13 +10693,13 @@ function renderDialog() {
       <dl class="sync-kv"><dt>Status</dt><dd class="sync-st ${tone()}">${esc(statusText())}</dd>
         <dt>Google account</dt><dd>${esc(meta.email || 'signed in')}</dd>
         <dt>This device</dt><dd><input type="text" id="syncDevice" value="${esc(meta.deviceName)}" maxlength="40" aria-label="This device's name"></dd>
-        <dt>Drive copy</dt><dd>${meta.pass ? 'Locked with your passphrase' : 'Not locked with a passphrase'}</dd></dl>
+        <dt>Drive copy</dt><dd>${meta.locked ? 'Locked with your passphrase' : 'Not locked with a passphrase'}</dd></dl>
       ${detail && status !== 'idle' && status !== 'syncing' ? `<p class="sync-note ${tone()}">${esc(detail)}</p>` : ''}
       ${status === 'pass' ? `<label>Passphrase for the Drive copy<input type="password" id="syncPass" autocomplete="current-password"></label><menu style="justify-content:flex-start"><button class="btn primary" data-sync="unlock">Unlock</button></menu>` : ''}
       <section class="sync-other" aria-labelledby="syncOtherT"><h3 id="syncOtherT">Add your phone or another device</h3>
         <ol><li>Send this link to the other device (copy it, or use Send on a phone or Mac).</li>
           <li>Open it in Chrome there: the sync screen opens with the sign-in ID already filled in.</li>
-          <li>Tap <b>Turn on sync</b> and pick the same Google account${meta.pass ? ', then type your passphrase' : ''}.</li></ol>
+          <li>Tap <b>Turn on sync</b> and pick the same Google account${meta.locked ? ', then type your passphrase' : ''}.</li></ol>
         <input type="text" class="sync-link" id="syncLink" readonly value="${esc(setupLink())}" aria-label="Setup link for another device">
         <div class="sync-row"><button class="btn" data-sync="link">Copy link</button>${navigator.share ? '<button class="btn" data-sync="share">Send…</button>' : ''}</div></section>
       <p class="sync-err" id="syncErr" role="alert"></p>
@@ -10646,7 +10722,7 @@ function bindDialog(d) {
     if (a === 'close') { d.close(); return; }
     if (a === 'on') { turnOn(d); return; }
     if (a === 'now') { await tapSync(); if (status === 'idle' && window.Shell) window.Shell.toast('Synced.'); return; }
-    if (a === 'unlock') { const v = ($('#syncPass', d) || {}).value || ''; if (!v) { showErr('Type the passphrase.'); return; } meta.pass = v; saveMeta(); await tapSync(); return; }
+    if (a === 'unlock') { const v = ($('#syncPass', d) || {}).value || ''; if (!v) { showErr('Type the passphrase.'); return; } await setSecret(v); await tapSync(); return; }
     if (a === 'share') { try { await navigator.share({ title: 'Master Financial Planner: turn on sync', url: setupLink() }); } catch (x) { /* closed */ } return; }
     if (a === 'link') { const f = $('#syncLink', d); if (f) { f.focus(); f.select(); } }
     if (a === 'link') { const l = setupLink(); try { await navigator.clipboard.writeText(l); window.Shell.toast('Setup link copied. Open it on your other device, for example with Chrome\'s Send to your devices.'); } catch (x) { prompt('Setup link:', l); } return; }
@@ -10658,10 +10734,11 @@ async function turnOn(d) {
   const cid = (($('#syncClient', d) || {}).value || clientId()).trim();
   const lock = $('#syncLock', d).checked, pass = (($('#syncPass', d) || {}).value || '');
   if (!SC.CLIENT_RE.test(cid)) { showErr('Paste the Client ID from Google Cloud: it ends in .apps.googleusercontent.com.'); return; }
-  if (lock && pass.length < 8) { showErr('Use a passphrase of at least 8 characters.'); return; }
+  const keep = lock && !pass && meta.locked && !!secret; // the passphrase already set on this device
+  if (lock && !keep && pass.length < 8) { showErr('Use a passphrase of at least 8 characters.'); return; }
   if (cid !== cfgClient()) meta.clientId = cid;
   meta.deviceName = (($('#syncDevice', d) || {}).value || '').trim() || SC.deviceName(navigator.userAgent);
-  meta.pass = lock ? pass : '';
+  if (!keep) await setSecret(lock ? pass : '');
   saveMeta();
   try { await ensureToken(); } catch (e) { showErr(e.message); return; }
   try { const a = await D.about(); meta.email = (a && a.user && a.user.emailAddress) || ''; } catch (e) {
@@ -10675,7 +10752,8 @@ async function turnOn(d) {
 }
 function turnOff() {
   Object.assign(meta, { on: false, base: {}, histBase: [], fileId: '', remoteModified: '', lastSync: 0, lockState: '' });
-  saveMeta(); token = null; ls.set(TKEY, null);
+  saveMeta(); token = null;
+  setSecret('').catch(() => {});
   setStatus('off');
 }
 async function removeCopy() {
@@ -10716,14 +10794,14 @@ function start() {
   mount();
   let tries = 0;
   const wait = setInterval(() => {
-    if (!allReady() && ++tries < 80) return;
+    if ((!allReady() || !keyLoaded) && ++tries < 80) return;
     clearInterval(wait);
     if (meta.on && webAddress()) { loadGis().catch(() => {}); if (tokenOk()) syncNow(); else setStatus('tap'); }
     if (openOnReady) open();
   }, 250);
 }
 window.MfpSync = { open, syncNow: () => syncNow(), tapSync, get on() { return meta.on; }, get status() { return status; }, get detail() { return detail; },
-  get meta() { return JSON.parse(JSON.stringify(Object.assign({}, meta, { pass: meta.pass ? '***' : '' }))); }, footHtml, _D: D };
+  get meta() { return JSON.parse(JSON.stringify(Object.assign({}, meta))); }, footHtml, _D: D };
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();
 

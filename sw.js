@@ -1,7 +1,7 @@
 /* Offline support and a fast start. The app's own files are shown from the copy saved on this device straight away,
    and a fresh copy is fetched in the background; when the page has changed, the open app is told so it can offer a
-   reload. Market data, Bank of Canada and Google requests are never cached here. Build 20270101144133. */
-const CACHE = 'mfp-20270101144133';
+   reload. Market data, Bank of Canada and Google requests are never cached here. Build 20270101161000. */
+const CACHE = 'mfp-20270101161000';
 const FILES = ['./', './index.html', './config.js', './xlsx.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => Promise.all(FILES.map(u => fetch(u, { cache: 'reload' }).then(r => (r.ok ? c.put(u, r) : null))))).then(() => self.skipWaiting()));
